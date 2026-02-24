@@ -1,89 +1,99 @@
 ﻿using System;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using VeterinaryClinic.Common;
 
 namespace VeterinaryClinic.ConsoleApp
 {
     class Program
     {
-        static void Main(string[] args)
+        // 1. Примітив синхронізації lock для захисту спільного ресурсу
+        private static readonly object _lockObj = new object();
+        private static int _puppyCount = 0;
+
+        // 2. Примітив синхронізації AutoResetEvent для координації потоків
+        private static AutoResetEvent _waitHandle = new AutoResetEvent(false);
+
+        static async Task Main(string[] args)
         {
-            // Це потрібно, щоб українська мова нормально відображалась у консолі
             Console.OutputEncoding = System.Text.Encoding.UTF8;
+            Console.WriteLine("Ветеринарна клініка\n");
 
-            Console.WriteLine("Робота ветеринарної клініки\n");
+            string filePath = "dogs_data_async.json";
+            ICrudServiceAsync<Dog> dogService = new CrudServiceAsync<Dog>(filePath);
 
-            // 1. Створюємо наш CRUD сервіс для собак
-            ICrudService<Dog> dogService = new CrudService<Dog>();
+            Console.WriteLine("1. Паралельна генерація 1000 об'єктів...");
 
-            // 2. Створюємо кілька об'єктів (тварин)
-            var dog1 = new Dog("Патрон", 3, "Джек-рассел-тер'єр") { IsVaccinated = true, Weight = 8.5 };
-            var dog2 = new Dog("Рекс", 8, "Вівчарка") { IsVaccinated = true, Weight = 32.0 };
-
-            // Підписуємося на подію зміни статусу для Патрона
-            dog1.OnHealthStatusChanged += message => Console.WriteLine($"[СПОВІЩЕННЯ]: {message}");
-
-            // 3. CREATE - Додаємо їх у сервіс
-            dogService.Create(dog1);
-            dogService.Create(dog2);
-            Console.WriteLine("Собак успішно додано до бази.");
-
-            // 4. READ ALL - Виводимо всіх тварин
-            Console.WriteLine("\n - Список усіх собак у клініці - ");
-            foreach (var dog in dogService.ReadAll())
+            // Використання класу Parallel для створення 1000 об'єктів
+            Parallel.For(0, 1000, i =>
             {
-                // Тут ми використовуємо наш метод розширення IsSenior()
-                string ageStatus = dog.IsSenior() ? "(Літня тварина)" : "(Молода тварина)";
-                Console.WriteLine($"- {dog.Name}, Порода: {dog.Breed}, Вік: {dog.Age} {ageStatus}");
+                // Створення випадкового собаки
+                var newDog = Dog.CreateNew();
+
+                // Демонстрація lock: безпечно рахуємо цуценят (вік менше 2 років) у багатьох потоках
+                if (newDog.Age < 2)
+                {
+                    lock (_lockObj)
+                    {
+                        _puppyCount++;
+                    }
+                }
+
+                dogService.CreateAsync(newDog).GetAwaiter().GetResult();
+            });
+
+            Console.WriteLine($"Генерацію завершено. Випадково згенеровано цуценят: {_puppyCount}");
+
+            // Демонстрація AutoResetEvent
+            Console.WriteLine("\n2. Демонстрація AutoResetEvent...");
+            _ = Task.Run(() =>
+            {
+                Console.WriteLine("   [Потік 2] Виконує фонову роботу (імітація)...");
+                Thread.Sleep(1000);
+                Console.WriteLine("   [Потік 2] Роботу завершено, даю сигнал основному потоку.");
+                _waitHandle.Set();
+            });
+
+            Console.WriteLine("   [Основний потік] Чекаю на сигнал від Потоку 2...");
+            _waitHandle.WaitOne();
+            Console.WriteLine("   [Основний потік] Сигнал отримано, продовжую роботу.");
+
+            // Отримання всіх даних з сервісу (Асинхронно)
+            var allDogs = await dogService.ReadAllAsync();
+            var dogsList = allDogs.ToList();
+
+            // Знаходження min, max та avg за допомогою LINQ
+            Console.WriteLine("\n3. Статистика (LINQ):");
+            var minWeight = dogsList.Min(d => d.Weight);
+            var maxWeight = dogsList.Max(d => d.Weight);
+            var avgWeight = dogsList.Average(d => d.Weight);
+
+            Console.WriteLine($"- Мінімальна вага собаки: {minWeight} кг");
+            Console.WriteLine($"- Максимальна вага собаки: {maxWeight} кг");
+            Console.WriteLine($"- Середня вага собаки: {Math.Round(avgWeight, 2)} кг");
+
+            // Демонстрація пагінації
+            Console.WriteLine("\n4. Демонстрація пагінації (Сторінка 2, 5 елементів):");
+            var page2 = await dogService.ReadAllAsync(2, 5);
+            foreach (var dog in page2)
+            {
+                Console.WriteLine($"   - {dog.Name} (Порода: {dog.Breed}, Вага: {dog.Weight} кг, Вік: {dog.Age})");
             }
 
-            // 5. UPDATE - Оновлюємо дані та викликаємо подію
-            Console.WriteLine("\n - Оновлення даних - ");
-            dog1.Weight = 9.0;
-            dog1.UpdateHealthStatus("Пройшов плановий огляд, здоровий!"); // Це викличе нашу подію (Event)
-            dogService.Update(dog1);
-
-            // 6. READ - Шукаємо конкретну тварину за Id
-            Console.WriteLine("\n - Пошук за ID - ");
-            var foundDog = dogService.Read(dog1.Id);
-            if (foundDog != null)
+            // Асинхронне збереження згенерованої колекції у файл
+            Console.WriteLine("\n5. Збереження колекції у файл...");
+            bool isSaved = await dogService.SaveAsync();
+            if (isSaved)
             {
-                Console.WriteLine($"Знайдено: {foundDog.Name}, актуальна вага: {foundDog.Weight} кг");
+                Console.WriteLine($"Дані успішно збережено у файл: {filePath}");
+            }
+            else
+            {
+                Console.WriteLine("Помилка під час збереження файлу.");
             }
 
-            // 7. Використання статичних полів та методів
-            Console.WriteLine("\n - Статистика - ");
-            Console.WriteLine($"Всього тварин зареєстровано в системі: {Animal.TotalAnimalsRegistered}");
-
-            var emergencyInfo = Appointment.CreateEmergency(dog2.Id);
-            Console.WriteLine($"Створено терміновий прийом. Діагноз: {emergencyInfo.Diagnosis}, Час: {emergencyInfo.Date}");
-
-            // 8. REMOVE - Видаляємо об'єкт
-            Console.WriteLine("\n - Виписка тварини - ");
-            dogService.Remove(dog2);
-            Console.WriteLine($"{dog2.Name} виписаний(а) з клініки. Залишилось собак у базі: {System.Linq.Enumerable.Count(dogService.ReadAll())}");
-                       
-            // Демонстрація додаткового завдання
-            Console.WriteLine("\n - Додаткове завдання: Збереження та Завантаження (JSON) - ");
-            string filePath = "dogs_data.json";
-
-            // Зберігаємо поточний стан сервісу у файл
-            dogService.Save(filePath);
-            Console.WriteLine($"Дані успішно збережено у файл: {filePath}");
-
-            // Створюємо абсолютно новий пустий сервіс, щоб перевірити завантаження
-            ICrudService<Dog> newDogService = new CrudService<Dog>();
-            Console.WriteLine("Створено новий пустий сервіс.");
-
-            // Завантажуємо дані з файлу
-            newDogService.Load(filePath);
-            Console.WriteLine("Дані завантажено з файлу у новий сервіс. Список собак:");
-
-            foreach (var dog in newDogService.ReadAll())
-            {
-                Console.WriteLine($"- {dog.Name}, Вага: {dog.Weight} кг");
-            }
-            
-            Console.WriteLine("\nНатисніть будь-яку клавішу для завершення...");
+            Console.WriteLine("\nУсі завдання виконано. Натисніть будь-яку клавішу для виходу...");
             Console.ReadKey();
         }
     }

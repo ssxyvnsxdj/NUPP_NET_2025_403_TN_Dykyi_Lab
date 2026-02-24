@@ -35,7 +35,7 @@ namespace VeterinaryClinic.Common
             }
         }
 
-        // --- Реалізація додаткового завдання ---
+        //Реалізація додаткового завдання
 
         public void Save(string filePath)
         {
